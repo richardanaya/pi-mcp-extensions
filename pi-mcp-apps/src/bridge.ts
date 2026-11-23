@@ -9,7 +9,17 @@ export interface LiveClient {
   request(method: string, params?: Record<string, unknown>): Promise<unknown>;
 }
 
-const clients = new Map<string, LiveClient>();
+const CLIENTS = Symbol.for("pi-mcp-apps.clients");
+
+/** Shared across extension reloads. pi 1.6.0 keeps the patched prototype and loads a new module. */
+function liveClients(): Map<string, LiveClient> {
+  const host = globalThis as typeof globalThis & { [CLIENTS]?: Map<string, LiveClient> };
+  return (host[CLIENTS] ??= new Map());
+}
+
+export function clearConnectedClients(): void {
+  liveClients().clear();
+}
 
 interface Patchable {
   options?: { capabilities?: Record<string, unknown> };
@@ -21,11 +31,11 @@ interface Patchable {
 }
 
 export function connectedClient(server: string): LiveClient | undefined {
-  return clients.get(server);
+  return liveClients().get(server);
 }
 
 export function connectedServers(): string[] {
-  return [...clients.keys()];
+  return [...liveClients().keys()];
 }
 
 export async function installBridge(agentRoot?: string): Promise<void> {
@@ -91,7 +101,7 @@ function patchConnection(proto: Patchable): void {
   const original = proto.getClient;
   const remember = (connection: Patchable, client: LiveClient) => {
     const server = connection.entry?.name ?? connection.name;
-    if (server) clients.set(server, client);
+    if (server) liveClients().set(server, client);
   };
   proto.getClient = function getClient(this: Patchable) {
     return Promise.resolve(original.call(this)).then((client) => {

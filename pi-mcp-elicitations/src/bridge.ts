@@ -1,7 +1,7 @@
 /**
  * Narrow patches on pi's built-in MCP client.
  *
- * pi 1.5.0 does not let an extension add the elicitation capability at initialize
+ * pi 1.6.0 does not let an extension add the elicitation capability at initialize
  * or handle `elicitation/create` on the client it already opened. These patches
  * use that client. They do not open a second connection.
  *
@@ -40,16 +40,23 @@ export interface BundledMcpClient {
   prototype: PatchableClient;
 }
 
-const slot: { runtime?: ElicitationRuntime } = {};
+const RUNTIME = Symbol.for("pi-mcp-elicitations.runtime");
+
+/** Shared across extension reloads. pi 1.6.0 keeps the patched prototype and loads a new module. */
+function runtimeSlot(): { runtime?: ElicitationRuntime } {
+  const host = globalThis as typeof globalThis & { [RUNTIME]?: { runtime?: ElicitationRuntime } };
+  return (host[RUNTIME] ??= {});
+}
+
 let patched = false;
 
 export function installBridge(runtime: ElicitationRuntime): Promise<void> {
-  slot.runtime = runtime;
+  runtimeSlot().runtime = runtime;
   return ensurePatched();
 }
 
 export function attachClient(client: object, server: string, runtime: ElicitationRuntime): void {
-  slot.runtime = runtime;
+  runtimeSlot().runtime = runtime;
   instrument(client as PatchableClient, server);
 }
 
@@ -107,7 +114,7 @@ function patchConnect(Client: { prototype: PatchableClient }): void {
   if (typeof original !== "function") return;
   proto.connect = async function connect(this: PatchableClient, transport: unknown) {
     const options = this.options ?? {};
-    const offer = slot.runtime?.offer();
+    const offer = runtimeSlot().runtime?.offer();
     if (offer === "2026-07-28") enableProtocol2026(await exportedProtocolLists());
     const next: Record<string, unknown> = {
       ...options,
@@ -158,7 +165,7 @@ function instrument(client: PatchableClient, server: string): void {
   const state = { server };
   instrumented.set(client, state);
   client.request = (method, params, options) => {
-    const runtime = slot.runtime;
+    const runtime = runtimeSlot().runtime;
     const negotiated = typeof client.protocolVersion === "string" ? client.protocolVersion : undefined;
     const send = (nextMethod: string, nextParams?: Record<string, unknown>, nextOptions?: unknown) => {
       const prepared = MRTR_METHODS.has(nextMethod) ? withElicitationMeta(nextParams, negotiated) : nextParams;
@@ -168,12 +175,12 @@ function instrument(client: PatchableClient, server: string): void {
     return runtime.around(state.server, method, params, options, send);
   };
   client.setRequestHandler?.("elicitation/create", (params, context) => {
-    const runtime = slot.runtime;
+    const runtime = runtimeSlot().runtime;
     if (!runtime) return { action: "cancel" };
     return runtime.legacy(state.server, params, context.signal);
   });
   client.onNotification?.("notifications/elicitation/complete", (params) => {
-    slot.runtime?.completeNotification(state.server, params);
+    runtimeSlot().runtime?.completeNotification(state.server, params);
   });
 }
 

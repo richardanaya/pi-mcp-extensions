@@ -43,11 +43,18 @@ interface ConnectionLike {
 }
 
 const headerStore = new AsyncLocalStorage<HeaderContext>();
-const slot: { runtime?: TaskRuntime } = {};
+const RUNTIME = Symbol.for("pi-mcp-tasks.runtime");
+
+/** Shared across extension reloads. pi 1.6.0 keeps the patched prototype and loads a new module. */
+function runtimeSlot(): { runtime?: TaskRuntime } {
+  const host = globalThis as typeof globalThis & { [RUNTIME]?: { runtime?: TaskRuntime } };
+  return (host[RUNTIME] ??= {});
+}
+
 let patched = false;
 
 export function installBridge(runtime: TaskRuntime): Promise<void> {
-  slot.runtime = runtime;
+  runtimeSlot().runtime = runtime;
   return ensurePatched();
 }
 
@@ -59,7 +66,7 @@ export async function loadPiMcp(): Promise<typeof import("@earendil-works/pi-mcp
 /** Instrument a client the built-in connection already returned, or one a test connected. */
 export function attachClient(client: object, server: string, runtime: TaskRuntime): void {
   const patchable = client as PatchableClient;
-  slot.runtime = runtime;
+  runtimeSlot().runtime = runtime;
   instrument(patchable, server);
   runtime.attachServer(server, async () => patchable);
 }
@@ -127,7 +134,7 @@ function patchGetClient(Connection: ConnectionLike): void {
     const server = this.name ?? "mcp";
     return Promise.resolve(original.call(this)).then((client) => {
       instrument(client, server);
-      slot.runtime?.attachServer(server, () => original.call(this));
+      runtimeSlot().runtime?.attachServer(server, () => original.call(this));
       return client;
     });
   };
@@ -150,13 +157,13 @@ function instrument(client: PatchableClient, server: string): void {
     return headerStore.run({ method, taskId: prepared.taskId }, async () => {
       armHeaders(client);
       const result = await original(method, prepared.params, options);
-      const runtime = slot.runtime;
+      const runtime = runtimeSlot().runtime;
       if (!runtime) return result;
       return runtime.observeCall(state.server, method, params, result);
     });
   };
   client.onNotification?.("notifications/tasks", (params) => {
-    slot.runtime?.applyNotification(state.server, params);
+    runtimeSlot().runtime?.applyNotification(state.server, params);
   });
 }
 

@@ -119,6 +119,7 @@ export async function createExtension(pi: ExtensionAPI): Promise<SkillsHost> {
 
   pi.on("session_shutdown", () => {
     host.clear();
+    hook.uninstall();
   });
 
   pi.registerTool({

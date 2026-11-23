@@ -4,13 +4,13 @@ import { pathToFileURL } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { spawn } from "node:child_process";
-import { connectedClient, connectedServers, installBridge, piRoot } from "./src/bridge.ts";
+import { clearConnectedClients, connectedClient, connectedServers, installBridge, piRoot } from "./src/bridge.ts";
 import { startSite, type CspMeta, type PermissionsMeta, type ViewSite } from "./src/site.ts";
 
 const APP_LINE = /^MCP app: (https?:\/\/\S+)/;
 
 interface AppLine {
-  render(width: number): string[];
+  render(width: number): readonly string[];
   invalidate(): void;
 }
 
@@ -69,6 +69,13 @@ export async function createExtension(pi: ExtensionAPI): Promise<void> {
     void hideAppOnlyTools();
   });
 
+  pi.on("session_shutdown", () => {
+    clearConnectedClients();
+    const current = site;
+    site = undefined;
+    void current?.close().catch(() => undefined);
+  });
+
   pi.on("context", (event) => {
     if (!modelContext) return;
     const note = `[mcp-app context] ${modelContext}`;
@@ -107,6 +114,11 @@ export async function createExtension(pi: ExtensionAPI): Promise<void> {
   );
   site = opened;
 
+  function liveSite(): ViewSite {
+    if (!site) throw new Error("MCP app host is closed");
+    return site;
+  }
+
   pi.registerTool({
     name: "mcp_apps_open",
     label: "Open MCP app",
@@ -119,7 +131,7 @@ export async function createExtension(pi: ExtensionAPI): Promise<void> {
     }),
     async execute(_id, params) {
       const read = await readResource(params.server, params.uri);
-      const link = site.publish({
+      const link = liveSite().publish({
         server: params.server,
         tool: params.tool ?? "app",
         html: read.html,
@@ -145,7 +157,7 @@ export async function createExtension(pi: ExtensionAPI): Promise<void> {
     }
     const html = await readResource(parsed.server, resourceUri);
     const text = event.content.filter((item) => item.type === "text").map((item) => item.text).join("\n");
-    const link = site.publish({
+    const link = liveSite().publish({
       server: parsed.server,
       tool: parsed.tool,
       html: html.html,
