@@ -38,7 +38,13 @@ interface ConnectionLike {
 
 const announced = new WeakSet<object>();
 
-const listeners = new Set<PiMcpHooks>();
+const LISTENERS = Symbol.for("pi-mcp-skills.listeners");
+
+/** Shared across extension reloads. pi 1.6.0 builds a new module and keeps the patched prototype. */
+function listenerSet(): Set<PiMcpHooks> {
+  const host = globalThis as typeof globalThis & { [LISTENERS]?: Set<PiMcpHooks> };
+  return (host[LISTENERS] ??= new Set());
+}
 
 /**
  * pi 1.0.1 does not let an extension send a custom MCP method or observe notifications on the
@@ -52,8 +58,10 @@ const listeners = new Set<PiMcpHooks>();
 export async function installPiMcpHooks(
   hooks: PiMcpHooks,
   agentRoot = piCodingAgentRoot(),
-): Promise<{ installed: boolean; gap?: string }> {
+): Promise<{ installed: boolean; gap?: string; uninstall: () => void }> {
+  const listeners = listenerSet();
   listeners.add(hooks);
+  const uninstall = () => listenerSet().delete(hooks);
   try {
     const runtimes = runtimeFiles(agentRoot);
     if (runtimes.length === 0) throw new Error("MCP runtime was not found");
@@ -64,11 +72,12 @@ export async function installPiMcpHooks(
       await patchPackageClient(runtimePath);
       for (const Client of await inlinedMcpClients(runtimePath)) patchClient(Client.prototype);
     }
-    return { installed: true };
+    return { installed: true, uninstall };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return {
       installed: false,
+      uninstall,
       gap: `pi has no extension API for custom MCP requests. The skills hook could not attach to the built-in client (${message}).`,
     };
   }
@@ -332,7 +341,7 @@ async function announce(server: string, client: ClientLike): Promise<void> {
 }
 
 async function emitReady(live: LiveServer): Promise<void> {
-  for (const listener of listeners) {
+  for (const listener of listenerSet()) {
     try {
       await listener.onReady(live);
     } catch {
@@ -342,7 +351,7 @@ async function emitReady(live: LiveServer): Promise<void> {
 }
 
 function emitClose(server: string): void {
-  for (const listener of listeners) {
+  for (const listener of listenerSet()) {
     try {
       listener.onClose(server);
     } catch {

@@ -59,6 +59,16 @@ export function removeSubscription(path: string, subscription: Pick<SavedSubscri
 	saveSubscriptions(path, loadSubscriptions(path).filter((entry) => subscriptionKey(entry) !== key));
 }
 
+/** Refresh a subscription that has no `refreshBefore` about once a day. */
+export const NO_EXPIRY_REFRESH_MS = 24 * 60 * 60 * 1000;
+
+/** One minute before `refreshBefore`, and never sooner than one second. No expiry waits a day. */
+export function refreshDelay(refreshBefore: string | null, now = Date.now()): number {
+	if (!refreshBefore) return NO_EXPIRY_REFRESH_MS;
+	const delay = Date.parse(refreshBefore) - 60_000 - now;
+	return Number.isFinite(delay) ? Math.max(1_000, delay) : NO_EXPIRY_REFRESH_MS;
+}
+
 export function parseSubscribeResult(value: unknown): { id?: string; refreshBefore: string | null; cursor: string | null; truncated: boolean } {
 	if (!isRecord(value)) throw new Error("Invalid events/subscribe result");
 	const refreshBefore = value.refreshBefore === null || value.refreshBefore === undefined ? null : value.refreshBefore;

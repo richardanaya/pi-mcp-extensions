@@ -1,4 +1,5 @@
 import { JSON_RPC_ERROR_CODES, McpError } from "@earendil-works/pi-mcp";
+import { type HeaderDeclaration, scanHeaderAnnotations } from "./headers.ts";
 import type { EventSession } from "./wire.ts";
 
 export interface EventTypeInfo {
@@ -7,6 +8,8 @@ export interface EventTypeInfo {
 	delivery: string[];
 	inputSchema?: Record<string, unknown>;
 	payloadSchema?: Record<string, unknown>;
+	/** Valid `x-mcp-header` annotations. Empty when the transport is not HTTP. */
+	headerDeclarations?: HeaderDeclaration[];
 }
 
 export interface EventOccurrence {
@@ -63,9 +66,28 @@ export function serverOffersEvents(capabilities: Record<string, unknown> | undef
 	return "events" in capabilities;
 }
 
+/**
+ * Keep a listed event type. On HTTP, an `inputSchema` whose `x-mcp-header`
+ * annotations break the transport rules is excluded and a warning is logged.
+ * Stdio carries no headers, so those annotations are ignored.
+ */
+export function acceptEventType(value: unknown, http: boolean): EventTypeInfo | undefined {
+	const parsed = parseEventType(value);
+	if (!parsed || parsed.delivery.length === 0) return undefined;
+	const scan = scanHeaderAnnotations(parsed.inputSchema);
+	if (!scan.ok) {
+		if (!http) return parsed;
+		console.warn(`[pi-mcp-events] excluding event type '${parsed.name}' from events/list: invalid x-mcp-header declaration — ${scan.reason}`);
+		return undefined;
+	}
+	if (http && scan.declarations.length > 0) parsed.headerDeclarations = scan.declarations;
+	return parsed;
+}
+
 /** Follow `events/list` pages. Method-not-found means the server has no events. */
-export async function listEventTypes(session: EventSession, signal?: AbortSignal): Promise<EventTypeInfo[]> {
+export async function listEventTypes(session: EventSession, signal?: AbortSignal, options?: { http?: boolean }): Promise<EventTypeInfo[]> {
 	if (!serverOffersEvents(session.discover.capabilities)) return [];
+	const http = options?.http === true;
 	const types: EventTypeInfo[] = [];
 	const seen = new Set<string>();
 	let cursor: string | undefined;
@@ -79,8 +101,8 @@ export async function listEventTypes(session: EventSession, signal?: AbortSignal
 		}
 		if (!isRecord(result) || !Array.isArray(result.events)) throw new Error("Invalid events/list result");
 		for (const entry of result.events) {
-			const parsed = parseEventType(entry);
-			if (!parsed || parsed.delivery.length === 0) continue;
+			const parsed = acceptEventType(entry, http);
+			if (!parsed) continue;
 			types.push(parsed);
 		}
 		const next = result.nextCursor;
